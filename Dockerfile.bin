@@ -1,0 +1,6 @@
+FROM node:20-alpine
+WORKDIR /app
+COPY server.js Lanny_Land_HUD.html ./
+ENV PORT=8080 GAME_HTML=/app/Lanny_Land_HUD.html
+EXPOSE 8080
+CMD ["node","server.js"]

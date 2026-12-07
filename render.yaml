@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: lanny-land-online
+    runtime: node
+    plan: free
+    buildCommand: "echo sem dependencias"
+    startCommand: node server.js
+    healthCheckPath: /saude
+    envVars:
+      - key: GAME_HTML
+        value: ./Lanny_Land_HUD.html
