@@ -4,6 +4,275 @@
 <title>Lanny Land</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="claude:viewport-fit-sides" content="cover">
+<script>
+// ===== CONTAS E SALVAMENTO NO SERVIDOR =====
+// O progresso fica no servidor (servidor/servidor.js). O localStorage é só uma cópia de trabalho da conta atual.
+// Servidor em outro endereço? Defina antes do jogo:  window.LANNY_API = 'https://meu-servidor.com'
+(function(){
+  'use strict';
+  const META = 'lannylandconta', BACKUP = 'lannylandbackup', API_SALVA = 'lannylandconta.api', AVISO = 'lannylandaviso';
+  const CHAVES = ['lannyland.moedas.v1','lannyland.cupcakes.v1','lannyland.skins.v1','lannyland.compras.v1','lannyland.codigos.v1','lannyland.personagem','lannyland.musica','lannyland.qualidade.v1','lannyland.progresso.v1'];
+  const LS = localStorage;
+  const tenta = (f, d) => { try { return f(); } catch { return d; } };
+  let meta = tenta(() => JSON.parse(LS.getItem(META)), null); if (!meta || typeof meta.token !== 'string') meta = null;
+  const salvarMeta = () => tenta(() => meta ? LS.setItem(META, JSON.stringify(meta)) : LS.removeItem(META));
+  const apiBase = () => (window.LANNY_API || tenta(() => LS.getItem(API_SALVA), '') || '').replace(/\/+$/, '');
+  const get = k => tenta(() => LS.getItem(k), null);
+  const coletar = () => { const o = {}; for (const k of CHAVES) { const v = get(k); if (v !== null) o[k] = v; } return o; };
+  const temDados = d => Object.keys(d).some(k => k !== 'lannyland.qualidade.v1' && k !== 'lannyland.musica');
+  let aplicando = false;
+  function aplicar(dados){                                     // troca o que há no aparelho pelo progresso da conta
+    aplicando = true;
+    try { for (const k of CHAVES) LS.removeItem(k); for (const [k, v] of Object.entries(dados || {})) if (CHAVES.includes(k) && typeof v === 'string') LS.setItem(k, v); }
+    finally { aplicando = false; }
+  }
+  function guardarBackup(dados, motivo){
+    if (!temDados(dados)) return;
+    tenta(() => LS.setItem(BACKUP, JSON.stringify({quando:new Date().toISOString(), motivo, nick:meta?.nick || null, dados})));
+  }
+  const nomeOnline = nick => tenta(() => { if (!LS.getItem('lannyland.online.nome')) LS.setItem('lannyland.online.nome', nick.slice(0, 16)); });
+
+  // ---------- rede ----------
+  async function chamar(metodo, rota, corpo, opc = {}){
+    const cab = {'Content-Type':'application/json'}; if (meta?.token && !opc.semToken) cab.Authorization = 'Bearer ' + meta.token;
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), opc.final ? 6000 : 12000);
+    try {
+      const r = await fetch(apiBase() + rota, {method:metodo, headers:cab, body:corpo ? JSON.stringify(corpo) : undefined, signal:ctl.signal, keepalive:!!opc.final, cache:'no-store'});
+      let j = null; try { j = await r.json(); } catch {}
+      if (r.status >= 500 || (!j && !r.ok)) return {rede:true, status:r.status};
+      return {status:r.status, ok:r.ok, j:j || {}};
+    } catch { return {rede:true, status:0}; } finally { clearTimeout(t); }
+  }
+
+  // ---------- avisos ----------
+  let faixa = null, toastEl = null;
+  function estilos(){
+    if (document.getElementById('conta-css')) return;
+    const s = document.createElement('style'); s.id = 'conta-css';
+    s.textContent = `
+html.conta-pendente body{visibility:hidden}
+#conta-auth{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom));box-sizing:border-box;overflow:auto;
+ background:radial-gradient(ellipse at 50% 20%,#4a0f45 0,#1a0620 55%,#000 100%);font-family:var(--fonte,system-ui,sans-serif);color:#ffd6f1;-webkit-tap-highlight-color:transparent}
+#conta-auth[hidden]{display:none}
+.conta-cartao{width:min(400px,100%);margin:auto;padding:22px 20px 18px;border-radius:26px;background:linear-gradient(180deg,rgba(60,14,58,.92),rgba(24,6,30,.95));border:3px solid #ff4fc3;box-shadow:0 0 18px #ff2db5,0 0 46px rgba(214,0,143,.55),inset 0 0 24px rgba(255,79,195,.18)}
+.conta-cartao h1{margin:0 0 2px;text-align:center;font-size:2rem;color:#fff;text-shadow:0 0 8px #ff4fc3,0 0 22px #d6008f;letter-spacing:.03em}
+.conta-sub{margin:0 0 14px;text-align:center;font-size:.95rem;opacity:.85}
+.conta-abas{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px}
+.conta-aba{font:700 1.05rem var(--fonte,system-ui);padding:.55em .4em;border-radius:999px;border:2px solid #ff4fc3;background:#000;color:#ffd6f1;cursor:pointer}
+.conta-aba[aria-selected=true]{background:linear-gradient(180deg,#fff,#ffc2e6);color:#7a1650;border-color:#fff;box-shadow:0 0 12px #ff4fc3}
+.conta-cartao label{display:block;margin:10px 0 4px;font-weight:700;font-size:.95rem}
+.conta-campo{position:relative}
+.conta-cartao input{width:100%;box-sizing:border-box;padding:.7em 3em .7em .9em;font:600 1.1rem var(--fonte,system-ui);color:#fff;background:#12031a;border:2px solid #b02d8c;border-radius:14px;outline:none}
+.conta-cartao input:focus{border-color:#ff7ad9;box-shadow:0 0 12px rgba(255,79,195,.7)}
+.conta-olho{position:absolute;right:6px;top:50%;translate:0 -50%;width:40px;height:36px;padding:0;border:0;border-radius:10px;background:transparent;color:#ffd6f1;font-size:1.2rem;cursor:pointer}
+.conta-msg{min-height:1.4em;margin:12px 0 4px;text-align:center;font-weight:700;font-size:1rem}
+.conta-msg.erro{color:#ff8a80}.conta-msg.ok{color:#9dffb4}
+.conta-enviar{display:block;width:100%;margin-top:6px;font:700 1.25rem var(--fonte,system-ui);padding:.65em;border-radius:999px;border:3px solid #fff;color:#7a1650;background:linear-gradient(180deg,#fffaf5,#ffc2e6);box-shadow:0 0 0 3px #ff8fc7,0 0 18px rgba(255,150,210,.6);cursor:pointer}
+.conta-enviar:disabled{opacity:.6;cursor:wait}
+.conta-aviso{margin:14px 0 0;padding:10px 12px;border-radius:14px;background:rgba(255,79,195,.12);border:1px dashed #ff7ad9;font-size:.88rem;line-height:1.35}
+.conta-srv{margin-top:10px;font-size:.85rem}
+.conta-srv summary{cursor:pointer;opacity:.8}
+#conta-faixa{position:fixed;left:50%;top:max(8px,env(safe-area-inset-top));translate:-50% 0;z-index:2147482000;max-width:min(92vw,460px);padding:.45em 1em;border-radius:999px;background:#fff2b8;color:#6b3b00;font:700 .85rem var(--fonte,system-ui);border:2px solid #f0b429;box-shadow:0 3px 10px #0007;text-align:center}
+#conta-faixa[hidden]{display:none}
+#conta-toast{position:fixed;left:50%;bottom:max(18px,env(safe-area-inset-bottom));translate:-50% 0;z-index:2147482500;max-width:min(92vw,480px);padding:.7em 1.2em;border-radius:18px;background:#2a0b2e;color:#ffd6f1;font:700 .95rem var(--fonte,system-ui);border:2px solid #ff4fc3;box-shadow:0 0 16px rgba(255,79,195,.6);text-align:center}
+.conta-grupo{width:min(420px,92%);margin:14px auto 4px;padding:12px 14px;border-radius:18px;border:2px solid #ff4fc3;background:rgba(40,8,40,.7);text-align:center;font-family:var(--fonte,system-ui)}
+.conta-grupo h3{margin:0 0 6px;font-size:1.1rem;color:#fff}
+.conta-grupo p{margin:4px 0 8px;font-size:.92rem;opacity:.9}
+.conta-grupo button{font-size:1.1rem;padding:.45em 1.4em}
+.conta-grupo button.confirmar{background:#7d2f29;border-color:#ff8a80}`;
+    document.head.appendChild(s);
+  }
+  function aviso(txt, ms = 5000){
+    if (!document.body) { tenta(() => sessionStorage.setItem(AVISO, txt)); return; }
+    estilos(); toastEl?.remove(); toastEl = document.createElement('div'); toastEl.id = 'conta-toast'; toastEl.setAttribute('role', 'status'); toastEl.textContent = txt; document.body.appendChild(toastEl);
+    const mine = toastEl; setTimeout(() => mine.remove(), ms);
+  }
+  function mostrarFaixa(txt){
+    estilos(); if (!faixa) { faixa = document.createElement('div'); faixa.id = 'conta-faixa'; faixa.setAttribute('role', 'status'); document.body.appendChild(faixa); }
+    faixa.textContent = txt || ''; faixa.hidden = !txt;
+  }
+
+  // ---------- sincronização ----------
+  let versaoLocal = 0, enviado = 0, voando = null, offline = false, timerPush = 0, estado = 'ok';
+  const ouvintes = [];
+  const mudou = () => ouvintes.forEach(f => tenta(() => f(estado)));
+  function definirEstado(e){ estado = e; mudou(); }
+  function marcarSujo(){
+    if (!meta || aplicando) return;
+    versaoLocal++; if (!meta.sujo) { meta.sujo = true; salvarMeta(); }
+    definirEstado(offline ? 'offline' : 'pendente');
+    clearTimeout(timerPush); timerPush = setTimeout(() => empurrar(), 900);
+  }
+  if (typeof Storage !== 'undefined') {
+    const set = Storage.prototype.setItem, rem = Storage.prototype.removeItem;
+    Storage.prototype.setItem = function(k, v){ const r = set.call(this, k, v); if (this === LS && CHAVES.includes(k)) marcarSujo(); return r; };
+    Storage.prototype.removeItem = function(k){ const r = rem.call(this, k); if (this === LS && CHAVES.includes(k)) marcarSujo(); return r; };
+  }
+  async function empurrar(final = false){
+    if (!meta || !meta.sujo) return true;
+    if (voando) { await voando; if (!meta?.sujo) return true; }
+    const minha = versaoLocal;
+    voando = (async () => {
+      const r = await chamar('PUT', '/api/progresso', {rev:meta.rev, dados:coletar()}, {final});
+      if (r.rede) { offline = true; definirEstado('offline'); mostrarFaixa('⚠ Servidor indisponível. Seu progresso será salvo assim que ele voltar.'); return false; }
+      offline = false; mostrarFaixa('');
+      if (r.status === 401) { sessaoExpirada(); return false; }
+      if (r.status === 409 || r.status === 422) { restaurarDoServidor(r.status === 409 ? 'Seu progresso foi atualizado com o salvo em outro aparelho.' : 'O servidor recusou uma alteração de progresso. Restauramos o último progresso salvo.'); return false; }
+      if (!r.ok) { definirEstado('offline'); return false; }
+      meta.rev = r.j.rev; if (versaoLocal === minha) { meta.sujo = false; definirEstado('ok'); } else definirEstado('pendente'); salvarMeta(); enviado = minha;
+      return true;
+    })();
+    const ok = await voando; voando = null;
+    if (ok && meta?.sujo && !final) timerPush = setTimeout(() => empurrar(), 400);
+    return ok;
+  }
+  async function restaurarDoServidor(texto){
+    const r = await chamar('GET', '/api/progresso'); if (r.rede || !r.ok) return;
+    guardarBackup(coletar(), 'conflito'); aplicar(r.j.dados); meta.rev = r.j.rev; meta.sujo = false; salvarMeta();
+    tenta(() => sessionStorage.setItem(AVISO, texto)); location.reload();
+  }
+  function sessaoExpirada(){ meta && (meta.token = ''); mostrarAuth('Sessão expirada. Entre novamente.'); }
+  setInterval(() => { if (meta && (meta.sujo || offline)) { if (!meta.sujo) iniciarSessao(true); else empurrar(); } }, 30000);
+  addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && meta?.sujo) empurrar(true); });
+  addEventListener('pagehide', () => { if (meta?.sujo) empurrar(true); });
+  addEventListener('online', () => { if (meta) iniciarSessao(true); });
+  addEventListener('storage', e => { if (e.key === META && e.storageArea === LS) { const m = tenta(() => JSON.parse(e.newValue), null); if (m && typeof m.token === 'string' && meta) meta = m; } });   // outra aba da mesma conta salvou: acompanha a revisão
+
+  async function iniciarSessao(silencioso){                    // confere a sessão e o progresso do servidor ao abrir o jogo
+    if (!meta?.token) return;
+    const r = await chamar('GET', '/api/progresso');
+    if (r.rede) { offline = true; definirEstado('offline'); mostrarFaixa('⚠ Servidor indisponível. Você está jogando com o progresso salvo neste aparelho.'); return; }
+    offline = false; mostrarFaixa('');
+    if (r.status === 401) { sessaoExpirada(); return; }
+    if (!r.ok) return;
+    if (r.j.rev !== meta.rev) {
+      if (meta.sujo) guardarBackup(coletar(), 'conflito');
+      aplicar(r.j.dados); meta.rev = r.j.rev; meta.sujo = false; salvarMeta();
+      if (!silencioso || true) tenta(() => sessionStorage.setItem(AVISO, 'Progresso atualizado com o salvo na sua conta.'));
+      location.reload(); return;
+    }
+    if (meta.sujo) empurrar(); else definirEstado('ok');
+  }
+
+  // ---------- Progresso (Floors) ----------
+  window.Progresso = {
+    ler(){ const d = tenta(() => JSON.parse(LS.getItem('lannyland.progresso.v1')), null); return {recorde:Math.max(0, Math.floor(d?.recorde) || 0), ultimo:Math.max(0, Math.floor(d?.ultimo) || 0)}; },
+    registrar(andar){
+      andar = Math.floor(Number(andar)); if (!(andar >= 1)) return;
+      const p = this.ler(); const novo = {recorde:Math.max(p.recorde, andar), ultimo:andar};
+      if (novo.recorde === p.recorde && novo.ultimo === p.ultimo) return;
+      tenta(() => LS.setItem('lannyland.progresso.v1', JSON.stringify({versao:1, ...novo})));
+    }
+  };
+
+  // ---------- tela de login ----------
+  let auth = null, modo = 'entrar';
+  function mostrarAuth(msg){
+    estilos(); document.documentElement.classList.add('conta-pendente');
+    if (!auth) construirAuth(); auth.hidden = false;
+    const jogo = document.getElementById('jogo'); if (jogo) jogo.inert = true;
+    definirMsg(msg || '', msg ? 'erro' : ''); setModo('entrar', true);
+    setTimeout(() => auth.querySelector('#conta-nick')?.focus({preventScroll:true}), 50);
+  }
+  function esconderAuth(){ if (auth) auth.hidden = true; document.documentElement.classList.remove('conta-pendente'); const jogo = document.getElementById('jogo'); if (jogo) jogo.inert = false; }
+  function definirMsg(t, tipo){ const m = auth?.querySelector('.conta-msg'); if (m) { m.textContent = t; m.className = 'conta-msg' + (tipo ? ' ' + tipo : ''); } }
+  function setModo(m, manter){
+    modo = m; if (!auth) return;
+    auth.querySelectorAll('.conta-aba').forEach(b => b.setAttribute('aria-selected', String(b.dataset.modo === m)));
+    auth.querySelector('.conta-enviar').textContent = m === 'entrar' ? 'Entrar na Conta' : 'Criar Conta';
+    auth.querySelector('#conta-senha').autocomplete = m === 'entrar' ? 'current-password' : 'new-password';
+    auth.querySelector('.conta-sub').textContent = m === 'entrar' ? 'Entre para carregar o seu progresso.' : 'Escolha um Nick e uma Senha para salvar o seu progresso.';
+    if (!manter) definirMsg('', '');
+  }
+  function construirAuth(){
+    auth = document.createElement('div'); auth.id = 'conta-auth'; auth.hidden = true;
+    const preciso = location.protocol === 'file:' && !apiBase();
+    auth.innerHTML = `<form class="conta-cartao" novalidate aria-labelledby="conta-t">
+<h1 id="conta-t">🍬 Lanny Land</h1><p class="conta-sub"></p>
+<div class="conta-abas" role="tablist"><button type="button" class="conta-aba" role="tab" data-modo="entrar">Entrar na Conta</button><button type="button" class="conta-aba" role="tab" data-modo="criar">Criar Conta</button></div>
+<label for="conta-nick">Nick</label><div class="conta-campo"><input id="conta-nick" name="username" autocomplete="username" maxlength="16" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="Seu nome de usuário"></div>
+<label for="conta-senha">Senha</label><div class="conta-campo"><input id="conta-senha" name="password" type="password" maxlength="72" autocomplete="current-password" spellcheck="false" autocapitalize="none" placeholder="Sua senha"><button type="button" class="conta-olho" aria-label="Mostrar senha">👁</button></div>
+<div class="conta-msg" role="alert"></div>
+<button type="submit" class="conta-enviar">Entrar na Conta</button>
+<p class="conta-aviso">🔑 <b>Guarde bem a sua senha!</b> Não existe recuperação por e-mail e ninguém consegue ver a senha original. Se você esquecê-la, não será possível recuperar a conta.</p>
+<details class="conta-srv"${preciso ? ' open' : ''}><summary>Endereço do servidor</summary><label for="conta-api">Servidor</label><div class="conta-campo"><input id="conta-api" placeholder="https://meu-servidor.com" value="${(apiBase() || '').replace(/"/g, '')}" style="padding-right:.9em"></div></details></form>`;
+    document.documentElement.appendChild(auth);
+    auth.querySelectorAll('.conta-aba').forEach(b => b.addEventListener('click', () => setModo(b.dataset.modo)));
+    const senha = auth.querySelector('#conta-senha'), olho = auth.querySelector('.conta-olho');
+    olho.addEventListener('click', () => { const ver = senha.type === 'password'; senha.type = ver ? 'text' : 'password'; olho.setAttribute('aria-label', ver ? 'Ocultar senha' : 'Mostrar senha'); olho.textContent = ver ? '🙈' : '👁'; });
+    auth.querySelector('form').addEventListener('submit', e => { e.preventDefault(); enviarAuth(); });
+    auth.addEventListener('keydown', e => e.stopPropagation());
+  }
+  let ocupado = false;
+  async function enviarAuth(){
+    if (ocupado) return;
+    const nick = auth.querySelector('#conta-nick').value.trim(), senha = auth.querySelector('#conta-senha').value, api = auth.querySelector('#conta-api').value.trim();
+    if (api !== apiBase() && !window.LANNY_API) tenta(() => api ? LS.setItem(API_SALVA, api) : LS.removeItem(API_SALVA));
+    if (!nick || !senha) { definirMsg('Preencha o Nick e a Senha.', 'erro'); return; }
+    if (location.protocol === 'file:' && !apiBase()) { definirMsg('Informe o endereço do servidor.', 'erro'); auth.querySelector('.conta-srv').open = true; return; }
+    ocupado = true; const btn = auth.querySelector('.conta-enviar'); btn.disabled = true; definirMsg(modo === 'entrar' ? 'Entrando…' : 'Criando conta…', '');
+    const local = coletar(), tinhaLocal = temDados(local);
+    const r = await chamar('POST', modo === 'entrar' ? '/api/entrar' : '/api/registrar', modo === 'entrar' ? {nick, senha} : {nick, senha, dados:local}, {semToken:true});
+    ocupado = false; btn.disabled = false;
+    if (r.rede) { definirMsg('Servidor indisponível. Verifique a conexão e tente novamente.', 'erro'); return; }
+    if (!r.ok) { definirMsg(r.j.mensagem || (modo === 'entrar' ? 'Nick ou senha incorretos!' : 'Não foi possível criar a conta.'), 'erro'); return; }
+    auth.querySelector('#conta-senha').value = '';
+    const j = r.j; offline = false; mostrarFaixa('');
+    meta = {token:j.token, nick:j.nick, rev:j.rev, sujo:false}; salvarMeta(); nomeOnline(j.nick);
+    if (modo === 'criar') {
+      // o servidor guarda o progresso que já existia neste aparelho; se ele ajustou algo, aplica e recarrega
+      const igual = Object.keys(j.dados).length === Object.keys(local).filter(k => k in j.dados).length && Object.entries(j.dados).every(([k, v]) => local[k] === v);
+      if (!igual) { aplicar(j.dados); tenta(() => sessionStorage.setItem(AVISO, 'Conta criada! Bem-vindo, ' + j.nick + '!')); location.reload(); return; }
+      esconderAuth(); aviso('Conta criada! Bem-vindo, ' + j.nick + '! 🎉'); atualizarConfig(); definirEstado('ok'); return;
+    }
+    if (!Object.keys(j.dados).length && tinhaLocal) {          // conta sem progresso + progresso antigo neste aparelho: ele passa a ser da conta
+      meta.sujo = true; salvarMeta(); versaoLocal++; esconderAuth(); aviso('Bem-vindo, ' + j.nick + '! Seu progresso deste aparelho foi salvo na conta.'); atualizarConfig(); empurrar(); return;
+    }
+    if (tinhaLocal && !tenta(() => LS.getItem(BACKUP))) guardarBackup(local, 'antes-do-login');
+    aplicar(j.dados); tenta(() => sessionStorage.setItem(AVISO, 'Bem-vindo de volta, ' + j.nick + '! Progresso carregado.')); location.reload();
+  }
+
+  // ---------- configurações: conta e sair ----------
+  let grupo = null;
+  const textoEstado = {ok:'☁ Progresso salvo na conta', pendente:'☁ Salvando…', offline:'⚠ Servidor indisponível — será salvo quando voltar'};
+  function atualizarConfig(){
+    if (!grupo || !meta) return;
+    grupo.querySelector('.conta-nome').textContent = meta.nick; grupo.querySelector('.conta-estado').textContent = textoEstado[estado] || '';
+  }
+  ouvintes.push(atualizarConfig);
+  function montarConfig(){
+    const tela = document.getElementById('tela-config'); if (!tela || grupo) return;
+    estilos(); grupo = document.createElement('div'); grupo.className = 'conta-grupo';
+    grupo.innerHTML = '<h3>👤 Conta</h3><p>Nick: <b class="conta-nome"></b></p><p class="conta-estado"></p><button type="button" class="conta-sair">Sair da conta</button>';
+    const sair = tela.querySelector('.sair'); tela.insertBefore(grupo, sair);
+    const btn = grupo.querySelector('.conta-sair'); let t = 0;
+    btn.addEventListener('click', async () => {
+      if (!btn.classList.contains('confirmar')) { btn.classList.add('confirmar'); btn.textContent = 'Tem certeza? Toque de novo'; t = setTimeout(() => { btn.classList.remove('confirmar'); btn.textContent = 'Sair da conta'; }, 4000); return; }
+      clearTimeout(t); btn.disabled = true; btn.textContent = 'Salvando…';
+      await sair_();
+    });
+    atualizarConfig();
+  }
+  async function sair_(){
+    if (meta?.sujo) { const ok = await empurrar(true); if (!ok && meta?.sujo && !confirm('Seu progresso mais recente ainda não foi enviado ao servidor. Sair assim mesmo? (Uma cópia fica guardada neste aparelho.)')) { grupo?.querySelector('.conta-sair') && (grupo.querySelector('.conta-sair').disabled = false, grupo.querySelector('.conta-sair').textContent = 'Sair da conta'); return; } }
+    if (meta?.sujo) guardarBackup(coletar(), 'saida-sem-envio');
+    await chamar('POST', '/api/sair', null, {final:true});
+    aplicando = true; try { for (const k of CHAVES) LS.removeItem(k); LS.removeItem(META); } finally { aplicando = false; }
+    meta = null; location.reload();
+  }
+
+  // ---------- partida ----------
+  estilos();
+  const pronto = () => {
+    montarConfig();
+    const av = tenta(() => sessionStorage.getItem(AVISO)); if (av) { tenta(() => sessionStorage.removeItem(AVISO)); aviso(av, 6000); }
+    if (!meta?.token) mostrarAuth(); else { atualizarConfig(); iniciarSessao(); }
+  };
+  if (!meta?.token) document.documentElement.classList.add('conta-pendente');
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', pronto); else pronto();
+  window.LannyConta = {get nick(){ return meta?.nick || null; }, salvarAgora:() => empurrar(), sair:sair_};
+})();
+</script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;700&display=swap">
 <style>
 
@@ -10091,7 +10360,7 @@ function criarRun(area, gl, op, malha, desenhar, personagem){
     ciclo.fase = 'embarcando'; ciclo.t = 0; ciclo.fade = false;
     premiar('andar', 'andar:' + status.andar);                // Floor concluído (o id impede pagar duas vezes o mesmo Floor)
     if (status.andar % FLOORS_POR_CUPCAKES === 0) premiarCupcakes('floor:' + status.andar);
-    status.andar++; progredir({andar:status.andar}); atualizarHud(); parar();
+    status.andar++; progredir({andar:status.andar}); window.Progresso?.registrar(status.andar); atualizarHud(); parar();
     api.camPedido = {giro:Math.PI}; api.rumo = 0;
   }
   function esperarOnline(){                                                  // o Floor só avança quando TODOS os jogadores vivos chegam ao elevador (ou saem da Boss Zone)
@@ -10159,7 +10428,7 @@ function criarRun(area, gl, op, malha, desenhar, personagem){
     // vencer a Boss Zone conclui o Floor atual: recompensas iguais às de voltar ao elevador, e a Run segue para o Floor seguinte (sem pular Floors)
     premiar('andar', 'andar:' + status.andar);
     if (status.andar % FLOORS_POR_CUPCAKES === 0) premiarCupcakes('floor:' + status.andar);
-    status.andar++; progredir({andar:status.andar}); atualizarHud();
+    status.andar++; progredir({andar:status.andar}); window.Progresso?.registrar(status.andar); atualizarHud();
     bzTitulo.textContent = '🏆 BOSS ZONE COMPLETADA!'; bzTitulo.classList.remove('vit'); void bzTitulo.offsetWidth; bzTitulo.classList.add('on', 'vit'); bzPerigo.style.opacity = 0; mostrarElev('', '');
   }
   function sairBoss(eu){                      // sobreviventes: área segura (a cabine do Floor) e a Run continua
