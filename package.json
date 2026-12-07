@@ -1,0 +1,10 @@
+{
+  "name": "lannyland-contas",
+  "version": "1.0.0",
+  "description": "Servidor de contas e salvamento de progresso do Lanny Land (sem dependências externas)",
+  "main": "servidor.js",
+  "scripts": { "start": "node --no-warnings servidor.js" },
+  "engines": { "node": ">=22.5" },
+  "license": "UNLICENSED",
+  "private": true
+}
